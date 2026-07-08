@@ -1,0 +1,42 @@
+:root {
+  --brand-green: #3E9B4F;
+  --brand-gradient: linear-gradient(90deg, #00344F 0%, #018181 55%, #3E9B4F 100%);
+  --navy: #003B5C;
+  --teal: #018181;
+  --amber: #B5740A;
+  --red: #B42318;
+  --green: #0E7A4F;
+  --ink: #1f2d36;
+  --muted: #5a6b78;
+  --line: #e2e9ee;
+  --bg: #f4f7f9;
+  --card: #ffffff;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+body {
+  font-family: 'Inter', system-ui, -apple-system, sans-serif;
+  color: var(--ink);
+  background: var(--bg);
+  -webkit-font-smoothing: antialiased;
+}
+a { color: inherit; text-decoration: none; }
+button { font-family: inherit; cursor: pointer; }
+input, select, textarea { font-family: inherit; }
+
+/* Accessible focus rings everywhere (UI/UX Pro Max) */
+:focus-visible { outline: 3px solid var(--teal); outline-offset: 2px; }
+button, a, input, select, textarea { border-radius: 8px; }
+
+/* Minimum 44x44 touch targets for interactive controls */
+.btn { min-height: 44px; }
+
+@media (prefers-reduced-motion: reduce) {
+  * { animation: none !important; transition: none !important; }
+}
+
+/* Brand motion (mirrors the approved preview) */
+@keyframes fadeUp { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+.anim-up { animation: fadeUp .42s cubic-bezier(.16,.84,.44,1) both; }
+.brand-ribbon { height: 4px; background: var(--brand-gradient); }
+@media (prefers-reduced-motion: reduce) { .anim-up { animation: none; } }

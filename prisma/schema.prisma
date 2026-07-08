@@ -1,0 +1,409 @@
+// LAIS Leadership Portal — data model
+// Supabase Postgres via Prisma
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+// ---------- Auth (NextAuth) ----------
+enum Role {
+  ADMIN      // Emmanuel / leadership owners: full control
+  LEADER     // workgroup leads / coordinators: create + edit own + shared
+  VIEWER     // read-only
+}
+
+model User {
+  id            String    @id @default(cuid())
+  name          String?
+  email         String    @unique
+  emailVerified DateTime?
+  image         String?
+  role          Role      @default(LEADER)
+  region        String?   // Midwest IL, SouthEast NC, etc.
+  createdAt     DateTime  @default(now())
+
+  accounts      Account[]
+  sessions      Session[]
+  fieldChanges  FieldChange[]
+
+  ownedItems      RegisterItem[] @relation("ItemOwner")
+  createdItems    RegisterItem[] @relation("ItemCreator")
+  createdMeetings Meeting[]      @relation("MeetingCreator")
+  decisions       Decision[]
+  reportOuts      ReportOut[]
+  itemEvents      ItemEvent[]
+  comments        ItemComment[]
+  attachments     ItemAttachment[]
+}
+
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String? @db.Text
+  access_token      String? @db.Text
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String? @db.Text
+  session_state     String?
+  user              User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+}
+
+// ---------- Domain ----------
+enum ItemType {
+  ISSUE
+  PROJECT
+  WORKGROUP
+  FOLLOWUP
+}
+
+enum ItemPriority {
+  HIGH
+  MEDIUM
+  LOW
+}
+
+enum ItemStatus {
+  OPEN
+  IN_PROGRESS
+  BLOCKED
+  CLOSED
+}
+
+enum Visibility {
+  TEAM       // visible to all signed-in leadership
+  PRIVATE    // visible only to participants (and admins)
+}
+
+model Meeting {
+  id          String   @id @default(cuid())
+  title       String
+  type        String   // Workgroup Sync, Vendor Review, 1:1, Leadership, Ops Standup, Project Checkpoint
+  workgroup   String?
+  date        DateTime
+  time        String?
+  objective   String?  @db.Text
+  visibility  Visibility @default(PRIVATE)
+  recurrence  String     @default("NONE") // NONE | WEEKLY
+  seriesId    String?    // shared across occurrences of a recurring meeting
+  attendees   String[] // legacy simple name list (kept for display)
+  createdById String
+  createdBy   User     @relation("MeetingCreator", fields: [createdById], references: [id])
+  createdAt   DateTime @default(now())
+
+  participants MeetingParticipant[]
+  raisedItems RegisterItem[] @relation("ItemOriginMeeting")
+  agendaItems AgendaItem[]
+  decisions   Decision[]
+  reportOuts  ReportOut[]
+  huddle      Huddle?
+}
+
+// Who can see a PRIVATE meeting. Matched to users by email at sign-in time,
+// so you can invite people (pasted from Outlook) before they've ever logged in.
+model MeetingParticipant {
+  id        String   @id @default(cuid())
+  meetingId String
+  meeting   Meeting  @relation(fields: [meetingId], references: [id], onDelete: Cascade)
+  name      String
+  email     String?  // lowercase; used to match the signed-in user
+  userId    String?  // linked once the person signs in
+  createdAt DateTime @default(now())
+
+  @@unique([meetingId, email])
+  @@index([email])
+}
+
+model RegisterItem {
+  id               String     @id @default(cuid())
+  title            String
+  type             ItemType
+  status           ItemStatus @default(OPEN)
+  priority         ItemPriority @default(MEDIUM)
+  workgroup        String?
+  note             String?    @db.Text
+  dueDate          DateTime?
+  lastTouched      DateTime   @default(now())
+  createdAt        DateTime   @default(now())
+
+  ownerId          String?
+  owner            User?      @relation("ItemOwner", fields: [ownerId], references: [id])
+  ownerName        String?    // free-text fallback if not a portal user
+  createdById      String
+  createdBy        User       @relation("ItemCreator", fields: [createdById], references: [id])
+
+  resolutionNote   String?    @db.Text
+  projectId        String?
+  project          Project?   @relation(fields: [projectId], references: [id], onDelete: SetNull)
+
+  originMeetingId  String?
+  originMeeting    Meeting?   @relation("ItemOriginMeeting", fields: [originMeetingId], references: [id], onDelete: SetNull)
+
+  events           ItemEvent[]
+  fieldChanges     FieldChange[] @relation("ItemFieldChanges")
+  linksFrom        ItemLink[]    @relation("LinksFrom")
+  linksTo          ItemLink[]    @relation("LinksTo")
+  comments         ItemComment[]
+  attachments      ItemAttachment[]
+
+  @@index([status])
+  @@index([type])
+  @@index([lastTouched])
+}
+
+// Immutable audit trail for each item (history log)
+// Field-level change log: due date, owner, status, priority. Before/after + actor.
+model FieldChange {
+  id        String   @id @default(cuid())
+  itemId    String
+  item      RegisterItem @relation("ItemFieldChanges", fields: [itemId], references: [id], onDelete: Cascade)
+  field     String   // dueDate | ownerName | status | priority
+  oldValue  String?
+  newValue  String?
+  changedById String?
+  changedBy   User?  @relation(fields: [changedById], references: [id])
+  createdAt DateTime @default(now())
+
+  @@index([itemId])
+}
+
+// Lightweight relationship between two items: RELATED or DUPLICATE
+model ItemLink {
+  id        String   @id @default(cuid())
+  fromId    String
+  from      RegisterItem @relation("LinksFrom", fields: [fromId], references: [id], onDelete: Cascade)
+  toId      String
+  to        RegisterItem @relation("LinksTo", fields: [toId], references: [id], onDelete: Cascade)
+  kind      String   // RELATED | DUPLICATE
+  createdAt DateTime @default(now())
+
+  @@unique([fromId, toId, kind])
+  @@index([fromId])
+  @@index([toId])
+}
+
+model ItemEvent {
+  id        String       @id @default(cuid())
+  itemId    String
+  item      RegisterItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  event     String
+  actorId   String?
+  actor     User?        @relation(fields: [actorId], references: [id])
+  createdAt DateTime     @default(now())
+
+  @@index([itemId])
+}
+
+// Threaded discussion on an item
+model ItemComment {
+  id        String       @id @default(cuid())
+  itemId    String
+  item      RegisterItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  authorId  String
+  author    User         @relation(fields: [authorId], references: [id])
+  body      String       @db.Text
+  createdAt DateTime     @default(now())
+
+  @@index([itemId])
+}
+
+enum AttachmentKind {
+  FILE
+  AUDIO
+}
+
+// Files and voice notes attached to an item. Binary lives in Supabase Storage;
+// this row holds the pointer and metadata only.
+model ItemAttachment {
+  id           String         @id @default(cuid())
+  itemId       String
+  item         RegisterItem   @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  kind         AttachmentKind @default(FILE)
+  fileName     String
+  storagePath  String         // path inside the 'lais-attachments' bucket
+  mimeType     String
+  sizeBytes    Int
+  uploadedById String
+  uploadedBy   User           @relation(fields: [uploadedById], references: [id])
+  createdAt    DateTime       @default(now())
+
+  @@index([itemId])
+}
+
+// Projects: real containers that hold register items, with milestones and health
+enum ProjectHealth {
+  GREEN
+  YELLOW
+  RED
+}
+
+model Project {
+  id          String        @id @default(cuid())
+  name        String
+  description String?       @db.Text
+  workgroup   String?
+  health         ProjectHealth @default(GREEN) // manual override when healthMode = MANUAL
+  healthMode     String        @default("AUTO") // AUTO | MANUAL
+  healthOverrideBy String?
+  targetDate  DateTime?
+  createdById String
+  createdAt   DateTime      @default(now())
+
+  items       RegisterItem[]
+  milestones  Milestone[]
+}
+
+model Milestone {
+  id        String   @id @default(cuid())
+  projectId String
+  project   Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  title     String
+  due       DateTime?
+  done      Boolean  @default(false)
+  sortOrder Int      @default(0)
+
+  @@index([projectId])
+}
+
+// Agenda topics with running notes, per meeting
+model AgendaItem {
+  id        String   @id @default(cuid())
+  meetingId String
+  meeting   Meeting  @relation(fields: [meetingId], references: [id], onDelete: Cascade)
+  topic     String
+  notes     String?  @db.Text
+  sortOrder Int      @default(0)
+  createdAt DateTime @default(now())
+
+  @@index([meetingId])
+}
+
+model Decision {
+  id         String   @id @default(cuid())
+  text       String   @db.Text
+  meetingId  String
+  meeting    Meeting  @relation(fields: [meetingId], references: [id], onDelete: Cascade)
+  decidedById String?
+  decidedBy  User?    @relation(fields: [decidedById], references: [id])
+  createdAt  DateTime @default(now())
+
+  @@index([meetingId])
+}
+
+// ---------- Weekly Agenda structures ----------
+
+// Workgroups: the eight standing groups are seeded; leaders can add more.
+model Workgroup {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  createdAt DateTime @default(now())
+}
+
+// The named coordinator roster (report-out roll call)
+model RosterMember {
+  id        String   @id @default(cuid())
+  name      String
+  region    String   // Midwest IL, SouthEast NC, SouthEast GA, Midwest WI
+  active    Boolean  @default(true)
+  sortOrder Int      @default(0)
+  createdAt DateTime @default(now())
+
+  reportOuts ReportOut[]
+  huddleReports HuddleReport[]
+}
+
+// Per-meeting report from each roster member
+model ReportOut {
+  id             String        @id @default(cuid())
+  meetingId      String
+  meeting        Meeting       @relation(fields: [meetingId], references: [id], onDelete: Cascade)
+  rosterMemberId String?
+  rosterMember   RosterMember? @relation(fields: [rosterMemberId], references: [id], onDelete: SetNull)
+  reporterUserId String?
+  reporter       User?         @relation(fields: [reporterUserId], references: [id])
+  summary        String        @db.Text // or "Nothing to report"
+  nothingToReport Boolean      @default(false)
+  createdAt      DateTime      @default(now())
+
+  @@index([meetingId])
+}
+
+// Standalone daily huddle: one per calendar date, independent of meetings.
+model DailyHuddle {
+  id                   String   @id @default(cuid())
+  date                 DateTime @unique @db.Date
+  daysSinceSafetyEvent Int      @default(0)
+  reliabilityFocus     String?  @db.Text
+  entries              HuddleEntry[]
+  reports              HuddleReport[]
+  createdAt            DateTime @default(now())
+}
+
+enum HuddleEntryKind {
+  LOOK_BACK
+  LOOK_AHEAD
+}
+
+model HuddleEntry {
+  id        String          @id @default(cuid())
+  huddleId  String
+  huddle    DailyHuddle     @relation(fields: [huddleId], references: [id], onDelete: Cascade)
+  kind      HuddleEntryKind
+  text      String          @db.Text
+  reportedBy String?
+  createdAt DateTime        @default(now())
+
+  @@index([huddleId])
+}
+
+model HuddleReport {
+  id             String       @id @default(cuid())
+  huddleId       String
+  huddle         DailyHuddle  @relation(fields: [huddleId], references: [id], onDelete: Cascade)
+  rosterMemberId String
+  rosterMember   RosterMember @relation(fields: [rosterMemberId], references: [id], onDelete: Cascade)
+  present        Boolean      @default(false)
+  nothingToReport Boolean     @default(false)
+  summary        String?      @db.Text
+
+  @@unique([huddleId, rosterMemberId])
+}
+
+// Look Back / Look Ahead huddle wrapper + safety counter
+model Huddle {
+  id                    String   @id @default(cuid())
+  meetingId             String   @unique
+  meeting               Meeting  @relation(fields: [meetingId], references: [id], onDelete: Cascade)
+  daysSinceSafetyEvent  Int      @default(0)
+  reliabilityFocus      String?  @db.Text
+  lookBack              String?  @db.Text // safety/quality/service issues past 24h
+  lookAhead             String?  @db.Text // anticipated next 24h
+  createdAt             DateTime @default(now())
+}
